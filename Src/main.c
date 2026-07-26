@@ -59,28 +59,49 @@ uint8_t rx_data;
 uint8_t robot_state = 0;  // 0: Đứng yên, 1: Đi Lê, 2: Đi Nảy, 3: Đi Keyframe
 
 // BIẾN TINH CHỈNH
-float goc_chuan = 90.0f;
-float bu_tru_dui = 0.0f;
-float bu_tru_goi = 0.0f;
-float toc_do_di = 5.0f;
-float amp_dui = 20.0f;
-float amp_goi = 15.0f;
+uint8_t edit_matrix = 1;     // Đang chỉnh kịch bản nào (1: Tiến, 2: Lùi...)
+uint8_t edit_frame = 0;      // Đang chỉnh Frame số mấy (0 đến 7)
+uint8_t edit_leg = 0;        // 0: Đang chỉnh Chân Phải, 1: Đang chỉnh Chân Trái
+int tong_so_frame = 8;       // 8 dáng cho 1 chu kỳ là cực kỳ mượt
+float toc_do_di = 4.0f;      // Tốc độ phát lại
+// 1. KỊCH BẢN ĐI TIẾN (Forward) - Khởi tạo tạm 8 dáng trượt
+float KichBan_Tien[8][4] = {
+    { 70,  90, 110,  90}, { 70, 110, 110,  90},
+    { 90, 110,  90,  90}, {110, 110,  70,  90},
+    {110,  90,  70,  90}, {110,  90,  70, 110},
+    { 90,  90,  90, 110}, { 70,  90, 110, 110}
+};
 
-// === NÂNG CẤP KEYFRAME LÊN 20 DÁNG ===
-int tong_so_frame = 4; // Hiện tại đang chạy 4 dáng. (Sẽ chỉnh được qua Bluetooth)
+// 2. KỊCH BẢN ĐI LÙI (Backward) - Đảo ngược của đi tiến
+float KichBan_Lui[8][4] = {
+    { 70,  90, 110,  90}, { 70,  90, 110, 110},
+    { 90,  90,  90, 110}, {110,  90,  70, 110},
+    {110,  90,  70,  90}, {110, 110,  70,  90},
+    { 90, 110,  90,  90}, { 70, 110, 110,  90}
+};
 
-float KichBan_DiBo[20][4] = {
-    // 4 dáng đầu tiên (Bạn đã dò)
-    { 90, 110,  90, 110}, // Frame 0
-    {110,  90,  90, 130}, // Frame 1
-    {110, 110,  70, 110}, // Frame 2
-    { 90, 130, 110,  90}, // Frame 3
+// 3. KỊCH BẢN RẼ TRÁI (Turn Left) - Chân trái lùi, Chân phải tiến
+float KichBan_Trai[8][4] = {
+    { 90,  90,  90,  90}, { 90, 110,  90,  90},
+    {110, 110,  70,  90}, {110,  90,  70,  90},
+    {110,  90,  70, 110}, { 90,  90,  90, 110},
+    { 70,  90, 110, 110}, { 70,  90, 110,  90}
+};
 
-    // 16 dáng dự phòng bên dưới (Điền số 90 chờ sẵn, sau này bạn ghi đè lên)
-    {90,90,90,90}, {90,90,90,90}, {90,90,90,90}, {90,90,90,90},
-    {90,90,90,90}, {90,90,90,90}, {90,90,90,90}, {90,90,90,90},
-    {90,90,90,90}, {90,90,90,90}, {90,90,90,90}, {90,90,90,90},
-    {90,90,90,90}, {90,90,90,90}, {90,90,90,90}, {90,90,90,90}
+// 4. KỊCH BẢN RẼ PHẢI (Turn Right) - Chân phải lùi, Chân trái tiến
+float KichBan_Phai[8][4] = {
+    { 90,  90,  90,  90}, { 90,  90,  90, 110},
+    { 70,  90, 110, 110}, { 70,  90, 110,  90},
+    { 70, 110, 110,  90}, { 90, 110,  90,  90},
+    {110, 110,  70,  90}, {110,  90,  70,  90}
+};
+
+// 5. KỊCH BẢN NHÚN NẢY TẠI CHỖ (Bật trọng tâm)
+float KichBan_Nhay[8][4] = {
+    { 90,  90,  90,  90}, { 90,  90,  90,  90}, // Đứng yên lấy đà
+    { 90, 130,  90, 130}, { 90, 130,  90, 130}, // Hạ gập gối thật sâu
+    { 90,  70,  90,  70}, { 90,  70,  90,  70}, // BẬT MẠNH: Duỗi thẳng gối
+    { 90, 100,  90, 100}, { 90,  90,  90,  90}  // Tiếp đất giảm xóc
 };
 /* USER CODE END PV */
 
@@ -91,9 +112,9 @@ static void MX_TIM2_Init(void);
 static void MX_I2C2_Init(void);
 static void MX_USART1_UART_Init(void);
 /* USER CODE BEGIN PFP */
-void Walk_Smooth(void);
-void Walk_Dynamic_Bounce(void);
-void Walk_Keyframe(void);
+void Play_Keyframe(float matrix[][4]);
+void Update_Servo_Editor(void);
+float (*KichBan_HienTai)[4] = KichBan_Tien;
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
@@ -145,9 +166,10 @@ int main(void)
   /* USER CODE BEGIN WHILE */
   while (1)
   {
-	  if (robot_state == 1)      Walk_Smooth();
-	  else if (robot_state == 2) Walk_Dynamic_Bounce();
-	  else if (robot_state == 3) Walk_Keyframe();
+	  // Nếu không ở chế độ Nặn dáng (0) thì cứ vác Ma trận hiện tại ra phát lại
+	        if (robot_state >= 1 && robot_state <= 5) {
+	            Play_Keyframe(KichBan_HienTai);
+	        }
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
@@ -367,154 +389,132 @@ static void MX_GPIO_Init(void)
 
 /* USER CODE BEGIN 4 */
 
-// ==========================================
-// HÀM 1: ĐI LÊ ÊM ÁI
-// ==========================================
-void Walk_Smooth(void) {
-    float t = (HAL_GetTick() / 1000.0f) * toc_do_di;
-
-    // Góc trung tâm đã được xử lý bù ngược chân trái/phải
-    float center_DP = goc_chuan + bu_tru_dui;
-    float center_DT = goc_chuan - bu_tru_dui;
-    float center_GP = goc_chuan + bu_tru_goi;
-    float center_GT = goc_chuan - bu_tru_goi;
-
-    // Sóng di chuyển
-    float d_phai = center_DP + (amp_dui * sin(t));
-    float d_trai = center_DT + (amp_dui * sin(t));
-    float g_phai = center_GP + (amp_goi * cos(t));
-    float g_trai = center_GT + (amp_goi * cos(t));
-
-    Servo_WriteAngle(&duiphai, d_phai);
-    Servo_WriteAngle(&goiphai, g_phai);
-    Servo_WriteAngle(&duitrai, d_trai);
-    Servo_WriteAngle(&goitrai, g_trai);
-}
-
-// ==========================================
-// HÀM 2: ĐI NẢY QUÁN TÍNH
-// ==========================================
-void Walk_Dynamic_Bounce(void) {
-    float t = (HAL_GetTick() / 1000.0f) * toc_do_di;
-
-    float center_DP = goc_chuan + bu_tru_dui;
-    float center_DT = goc_chuan - bu_tru_dui;
-    float center_GP = goc_chuan + bu_tru_goi;
-    float center_GT = goc_chuan - bu_tru_goi;
-
-    float d_phai = center_DP + (amp_dui * sin(t));
-    float d_trai = center_DT + (amp_dui * sin(t));
-
-    float phase_shift = M_PI / 4.0f; // Lệch pha để đạp nảy
-    float g_phai = center_GP + (amp_goi * sin(t + phase_shift));
-    float g_trai = center_GT + (amp_goi * sin(t + phase_shift));
-
-    Servo_WriteAngle(&duiphai, d_phai);
-    Servo_WriteAngle(&goiphai, g_phai);
-    Servo_WriteAngle(&duitrai, d_trai);
-    Servo_WriteAngle(&goitrai, g_trai);
-}
-
-// ==========================================
-// HÀM 3: ĐI BẰNG KEYFRAME
-// ==========================================
-void Walk_Keyframe(void) {
+// HÀM PHÁT LẠI KỊCH BẢN (PLAYBACK) - CÓ NỘI SUY SIÊU MƯỢT
+// ==============================================================
+void Play_Keyframe(float matrix[][4]) {
     static uint32_t thoi_gian_bat_dau = 0;
-    static int frame_hien_tai = 0;
+    static int frame_play = 0;
 
-    // Tính thời gian cần thiết để đi từ Frame A sang Frame B (Dựa vào toc_do_di)
-    // Tốc độ chậm (VD: toc_do_di = 2) -> Thời gian chuyển = 1000ms (1 giây cho 1 dáng)
     uint32_t thoi_gian_chuyen = (uint32_t)(2000.0f / toc_do_di);
+    int frame_tiep = frame_play + 1;
+    if (frame_tiep >= tong_so_frame) frame_tiep = 0;
 
-    // Xác định Frame tiếp theo là Frame số mấy
-    int frame_tiep_theo = frame_hien_tai + 1;
-    if (frame_tiep_theo >= tong_so_frame) frame_tiep_theo = 0;
-
-    // Tính xem đã trôi qua bao nhiêu mili-giây kể từ lúc bắt đầu Frame này
     uint32_t thoi_gian_da_qua = HAL_GetTick() - thoi_gian_bat_dau;
 
-    // Nếu đã hết thời gian chuyển -> Chốt sổ, nhảy sang Frame tiếp theo
     if (thoi_gian_da_qua >= thoi_gian_chuyen) {
-        frame_hien_tai = frame_tiep_theo;
-        thoi_gian_bat_dau = HAL_GetTick(); // Reset đồng hồ
+        frame_play = frame_tiep;
+        thoi_gian_bat_dau = HAL_GetTick();
         thoi_gian_da_qua = 0;
-
-        // Tính lại frame tiếp theo mới
-        frame_tiep_theo = frame_hien_tai + 1;
-        if (frame_tiep_theo >= tong_so_frame) frame_tiep_theo = 0;
+        frame_tiep = frame_play + 1;
+        if (frame_tiep >= tong_so_frame) frame_tiep = 0;
     }
 
-    // === MA THUẬT NỘI SUY TUYẾN TÍNH NẰM Ở ĐÂY ===
-    // Tiến trình (progress) sẽ chạy từ 0.0 (mới bắt đầu) đến 1.0 (kết thúc frame)
+    // Nội suy mượt mà giữa các Frame
     float progress = (float)thoi_gian_da_qua / (float)thoi_gian_chuyen;
 
-    // Tự động băm nhỏ góc giữa 2 Frame
-    float d_phai = KichBan_DiBo[frame_hien_tai][0] + (KichBan_DiBo[frame_tiep_theo][0] - KichBan_DiBo[frame_hien_tai][0]) * progress;
-    float g_phai = KichBan_DiBo[frame_hien_tai][1] + (KichBan_DiBo[frame_tiep_theo][1] - KichBan_DiBo[frame_hien_tai][1]) * progress;
-    float d_trai = KichBan_DiBo[frame_hien_tai][2] + (KichBan_DiBo[frame_tiep_theo][2] - KichBan_DiBo[frame_hien_tai][2]) * progress;
-    float g_trai = KichBan_DiBo[frame_hien_tai][3] + (KichBan_DiBo[frame_tiep_theo][3] - KichBan_DiBo[frame_hien_tai][3]) * progress;
+    float d_p = matrix[frame_play][0] + (matrix[frame_tiep][0] - matrix[frame_play][0]) * progress;
+    float g_p = matrix[frame_play][1] + (matrix[frame_tiep][1] - matrix[frame_play][1]) * progress;
+    float d_t = matrix[frame_play][2] + (matrix[frame_tiep][2] - matrix[frame_play][2]) * progress;
+    float g_t = matrix[frame_play][3] + (matrix[frame_tiep][3] - matrix[frame_play][3]) * progress;
 
-    Servo_WriteAngle(&duiphai, d_phai);
-    Servo_WriteAngle(&goiphai, g_phai);
-    Servo_WriteAngle(&duitrai, d_trai);
-    Servo_WriteAngle(&goitrai, g_trai);
+    Servo_WriteAngle(&duiphai, d_p);
+    Servo_WriteAngle(&goiphai, g_p);
+    Servo_WriteAngle(&duitrai, d_t);
+    Servo_WriteAngle(&goitrai, g_t);
 }
 
-// ==========================================
-// HÀM NGẮT BLUETOOTH (FULL ĐIỀU KHIỂN)
-// ==========================================
+// Hàm cập nhật Servo ngay lập tức khi đang trong chế độ Nặn Dáng
+void Update_Servo_Editor(void) {
+    Servo_WriteAngle(&duiphai, KichBan_HienTai[edit_frame][0]);
+    Servo_WriteAngle(&goiphai, KichBan_HienTai[edit_frame][1]);
+    Servo_WriteAngle(&duitrai, KichBan_HienTai[edit_frame][2]);
+    Servo_WriteAngle(&goitrai, KichBan_HienTai[edit_frame][3]);
+}
+
+// ==============================================================
+// NGẮT BLUETOOTH - STUDIO ĐIỀU KHIỂN & LẬP TRÌNH DÁNG
+// ==============================================================
 void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
 {
     if (huart->Instance == USART1)
     {
-        char bao_cao[60];
+        char bao_cao[80];
 
-        // --- ĐỔI CHẾ ĐỘ ---
-        if (rx_data == '0') { robot_state = 0; sprintf(bao_cao, "MODE: DUNG YEN\r\n"); }
-        else if (rx_data == '1') { robot_state = 1; sprintf(bao_cao, "MODE: SIN SMOOTH\r\n"); }
-        else if (rx_data == '2') { robot_state = 2; sprintf(bao_cao, "MODE: SIN BOUNCE\r\n"); }
-        else if (rx_data == '3') { robot_state = 3; sprintf(bao_cao, "MODE: KEYFRAME (%d DANG)\r\n", tong_so_frame); }
+        // --- 1. CHỌN HÀNH ĐỘNG (PLAY) ---
+        if (rx_data == '1')      { robot_state = 1; KichBan_HienTai = KichBan_Tien; sprintf(bao_cao, "PLAY: TIEN\r\n"); }
+        else if (rx_data == '2') { robot_state = 2; KichBan_HienTai = KichBan_Lui;  sprintf(bao_cao, "PLAY: LUI\r\n"); }
+        else if (rx_data == '3') { robot_state = 3; KichBan_HienTai = KichBan_Trai; sprintf(bao_cao, "PLAY: RE TRAI\r\n"); }
+        else if (rx_data == '4') { robot_state = 4; KichBan_HienTai = KichBan_Phai; sprintf(bao_cao, "PLAY: RE PHAI\r\n"); }
+        else if (rx_data == '5') { robot_state = 5; KichBan_HienTai = KichBan_Nhay; sprintf(bao_cao, "PLAY: NHUN NAY\r\n"); }
 
-        // --- CHỈNH GÓC NGỒI XỔM ---
-        else if (rx_data == 'U') { bu_tru_dui += 2.0f; sprintf(bao_cao, "DUI: %.0f\r\n", bu_tru_dui); }
-        else if (rx_data == 'D') { bu_tru_dui -= 2.0f; sprintf(bao_cao, "DUI: %.0f\r\n", bu_tru_dui); }
-        else if (rx_data == 'L') { bu_tru_goi -= 2.0f; sprintf(bao_cao, "GOI: %.0f\r\n", bu_tru_goi); }
-        else if (rx_data == 'R') { bu_tru_goi += 2.0f; sprintf(bao_cao, "GOI: %.0f\r\n", bu_tru_goi); }
-
-        // --- CHỈNH BIÊN ĐỘ VÀ TỐC ĐỘ ---
-        else if (rx_data == 'I') { amp_dui += 2.0f; sprintf(bao_cao, "AMP DUI: %.0f\r\n", amp_dui); }
-        else if (rx_data == 'K') { amp_dui -= 2.0f; sprintf(bao_cao, "AMP DUI: %.0f\r\n", amp_dui); }
-        else if (rx_data == 'O') { amp_goi += 2.0f; sprintf(bao_cao, "AMP GOI: %.0f\r\n", amp_goi); }
-        else if (rx_data == 'P') { amp_goi -= 2.0f; sprintf(bao_cao, "AMP GOI: %.0f\r\n", amp_goi); }
-        else if (rx_data == 'T') { toc_do_di += 0.5f; sprintf(bao_cao, "TOC DO: %.1f\r\n", toc_do_di); }
-        else if (rx_data == 'G') { toc_do_di -= 0.5f; if(toc_do_di < 0.5f) toc_do_di = 0.5f; sprintf(bao_cao, "TOC DO: %.1f\r\n", toc_do_di); }
-
-        // --- NÚT Z VÀ X (TĂNG GIẢM SỐ LƯỢNG FRAME CẦN QUÉT) ---
-        else if (rx_data == 'Z') {
-            if (tong_so_frame < 20) tong_so_frame++;
-            sprintf(bao_cao, "QUET: %d FRAME\r\n", tong_so_frame);
-        }
-        else if (rx_data == 'X') {
-            if (tong_so_frame > 2) tong_so_frame--;
-            sprintf(bao_cao, "QUET: %d FRAME\r\n", tong_so_frame);
+        // --- 2. VÀO CHẾ ĐỘ NẶN DÁNG (PAUSE) ---
+        else if (rx_data == '0') {
+            robot_state = 0;
+            Update_Servo_Editor();
+            sprintf(bao_cao, "EDIT MODE: Kich Ban %d - FRAME [%d]\r\n", edit_matrix, edit_frame);
         }
 
-        // --- NÚT LẤY SỐ ---
-        else if (rx_data == 'F') {
-            sprintf(bao_cao, "{%.0f, %.0f, %.0f, %.0f},\r\n",
-                duiphai.current_deg, goiphai.current_deg, duitrai.current_deg, goitrai.current_deg);
-        }
-        else {
-            sprintf(bao_cao, "NHAN: %c\r\n", rx_data);
+        // --- 3. ĐANG TRONG CHẾ ĐỘ EDIT (STATE = 0) THÌ MỚI ĐƯỢC BẤM CÁC NÚT DƯỚI ĐÂY ---
+        else if (robot_state == 0) {
+
+            // CHỌN FRAME ĐỂ NẶN
+            if (rx_data == 'N') { // Next Frame
+                edit_frame++; if (edit_frame >= tong_so_frame) edit_frame = 0;
+                sprintf(bao_cao, "-> FRAME [%d]\r\n", edit_frame);
+            }
+            else if (rx_data == 'P') { // Prev Frame
+                if (edit_frame == 0) edit_frame = tong_so_frame - 1; else edit_frame--;
+                sprintf(bao_cao, "<- FRAME [%d]\r\n", edit_frame);
+            }
+
+            // CHỌN CHÂN ĐỂ NẶN
+            else if (rx_data == 'A') { edit_leg = 0; sprintf(bao_cao, "CHON: CHAN PHAI\r\n"); }
+            else if (rx_data == 'S') { edit_leg = 1; sprintf(bao_cao, "CHON: CHAN TRAI\r\n"); }
+
+            // NẶN GÓC CHO CHÂN ĐÃ CHỌN (GHI THẲNG VÀO MA TRẬN)
+            else if (rx_data == 'U') {
+                if (edit_leg == 0) KichBan_HienTai[edit_frame][0] += 2.0f; // Đùi P
+                else               KichBan_HienTai[edit_frame][2] += 2.0f; // Đùi T
+                sprintf(bao_cao, "TANG DUI\r\n");
+            }
+            else if (rx_data == 'D') {
+                if (edit_leg == 0) KichBan_HienTai[edit_frame][0] -= 2.0f;
+                else               KichBan_HienTai[edit_frame][2] -= 2.0f;
+                sprintf(bao_cao, "GIAM DUI\r\n");
+            }
+            else if (rx_data == 'L') {
+                if (edit_leg == 0) KichBan_HienTai[edit_frame][1] -= 2.0f; // Gối P
+                else               KichBan_HienTai[edit_frame][3] -= 2.0f; // Gối T
+                sprintf(bao_cao, "THU GOI\r\n");
+            }
+            else if (rx_data == 'R') {
+                if (edit_leg == 0) KichBan_HienTai[edit_frame][1] += 2.0f;
+                else               KichBan_HienTai[edit_frame][3] += 2.0f;
+                sprintf(bao_cao, "DUOI GOI\r\n");
+            }
+
+            // XUẤT CODE ĐỂ COPY LƯU LẠI
+            else if (rx_data == 'F') {
+                sprintf(bao_cao, "\r\n--- COPY DOAN NAY ---\r\n");
+                HAL_UART_Transmit(&huart1, (uint8_t*)bao_cao, strlen(bao_cao), 50);
+
+                for(int i=0; i<tong_so_frame; i++) {
+                    sprintf(bao_cao, "{%.0f, %.0f, %.0f, %.0f},\r\n",
+                        KichBan_HienTai[i][0], KichBan_HienTai[i][1], KichBan_HienTai[i][2], KichBan_HienTai[i][3]);
+                    HAL_UART_Transmit(&huart1, (uint8_t*)bao_cao, strlen(bao_cao), 50);
+                }
+                sprintf(bao_cao, "---------------------\r\n");
+            }
+
+            // Ép Servo thay đổi ngay lập tức để nhìn bằng mắt
+            if (rx_data == 'U' || rx_data == 'D' || rx_data == 'L' || rx_data == 'R' || rx_data == 'N' || rx_data == 'P') {
+                Update_Servo_Editor();
+            }
         }
 
-        // Ép góc (Mode 0)
-        if (robot_state == 0) {
-            Servo_WriteAngle(&duiphai, goc_chuan + bu_tru_dui);
-            Servo_WriteAngle(&goiphai, goc_chuan + bu_tru_goi);
-            Servo_WriteAngle(&duitrai, goc_chuan - bu_tru_dui);
-            Servo_WriteAngle(&goitrai, goc_chuan - bu_tru_goi);
-        }
+        // Tốc độ phát (Tăng / Giảm) dùng chung cho mọi chế độ
+        if (rx_data == 'T') { toc_do_di += 0.5f; sprintf(bao_cao, "SPEED: %.1f\r\n", toc_do_di); }
+        if (rx_data == 'G') { toc_do_di -= 0.5f; if(toc_do_di < 0.5f) toc_do_di = 0.5f; sprintf(bao_cao, "SPEED: %.1f\r\n", toc_do_di); }
 
         HAL_UART_Transmit(&huart1, (uint8_t*)bao_cao, strlen(bao_cao), 50);
         HAL_UART_Receive_IT(&huart1, &rx_data, 1);
